@@ -1,0 +1,128 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LiveKit + Mic test</title>
+<style>
+body{font:15px system-ui,sans-serif;max-width:660px;margin:18px auto;padding:0 14px;background:#111;color:#eee}
+label{display:block;margin:8px 0 2px;font-size:13px;color:#aaa}input{width:100%;box-sizing:border-box;padding:8px;border-radius:6px;border:1px solid #444;background:#222;color:#fff}
+button{margin:10px 6px 0 0;padding:9px 13px;border:0;border-radius:6px;background:#2d7ff9;color:#fff;font-weight:600;cursor:pointer}button.g{background:#444}button.o{background:#c27a12}
+pre{background:#000;padding:10px;border-radius:6px;white-space:pre-wrap;word-break:break-word;height:340px;overflow:auto;font-size:12.5px;line-height:1.5}
+.bar{height:10px;background:#333;border-radius:5px;margin-top:4px}.bar i{display:block;height:100%;width:0;background:#3ddc84;border-radius:5px}
+h3{margin:18px 0 0;font-size:14px;color:#8ab4ff}.row{display:flex;gap:10px}.row>*{flex:1}
+</style></head><body>
+<h2>LiveKit + microphone test</h2>
+
+<h3>1 · Your LiveKit keys (LiveKit Cloud → Project Settings → Keys)</h3>
+<label>LIVEKIT_URL (starts with wss://)<input id="url" placeholder="wss://your-project.livekit.cloud"></label>
+<div class="row"><label>LIVEKIT_API_KEY<input id="key" type="password" autocomplete="off"></label><label>LIVEKIT_API_SECRET<input id="sec" type="password" autocomplete="off"></label></div>
+<div class="row"><label>Room name<input id="room" value="kadi-test"></label><label>Your name (different per device)<input id="nm" value="player1"></label></div>
+
+<button id="bm">A · Test microphone</button>
+<button id="bc" class="o">B · Test LiveKit keys</button>
+<button id="bj">C · Join room (open on 2 devices)</button>
+<button id="bl" class="g">Leave</button><button id="ba" class="g">Clear log</button>
+<div style="margin-top:10px">Mic level <div class="bar"><i id="lv"></i></div></div>
+<pre id="log"></pre>
+
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.5.7/dist/livekit-client.umd.min.js"></script>
+<script>
+// Optional: fill your keys here instead of typing them each time
+const CFG={url:'',key:'',secret:''};
+
+const $=s=>document.querySelector(s),LOG=$('#log');
+const log=(t,c)=>{const d=document.createElement('div');d.textContent=t;d.style.color=c||'#ddd';LOG.append(d);LOG.scrollTop=1e9};
+const ok=t=>log('✅ '+t,'#6ee7a0'),bad=t=>log('❌ '+t,'#ff8a8a'),info=t=>log('ℹ️ '+t,'#8ab4ff'),hd=t=>log('\n— '+t+' —','#fff');
+$('#url').value=CFG.url;$('#key').value=CFG.key;$('#sec').value=CFG.secret;
+$('#ba').onclick=()=>LOG.innerHTML='';
+
+/* ---------- error interpreter ---------- */
+function explain(e){
+ const raw=String(e&&(e.errorMsg||e.message)||e),n=(e&&e.name)||'';
+ const s=n+' '+raw;
+ if(/NotAllowed|Permission|denied/i.test(s))return 'Microphone is BLOCKED. Click the 🔒 icon in the address bar → allow Microphone → reload. (On phones: browser Settings → Site settings → Microphone.)';
+ if(/NotFound|Requested device not found/i.test(s))return 'No microphone was found on this device (or it is disabled in system settings).';
+ if(/NotReadable|Could not start audio|in use/i.test(s))return 'The microphone is being used by another app/tab (Zoom, Meet, another browser tab). Close it and retry.';
+ if(/Overconstrained/i.test(s))return 'The selected microphone cannot satisfy the request. Try another input device.';
+ if(/SecurityError|secure context/i.test(s))return 'Browsers only allow the microphone on https:// pages (or localhost). Host the game on HTTPS.';
+ if(/invalid token|unauthor|401|signature|invalid api key|could not parse|token/i.test(s))return 'LiveKit REJECTED the token → API key and secret do not match each other or do not belong to this URL’s project. Re-copy BOTH from the same LiveKit project.';
+ if(/403|permission|not allowed to/i.test(s))return 'LiveKit says this token has no permission (room/grants problem).';
+ if(/404|not found/i.test(s))return 'URL not found → the LIVEKIT_URL does not match a real project. Copy it exactly from LiveKit Cloud (…livekit.cloud).';
+ if(/429|quota|limit|exceeded/i.test(s))return 'LiveKit free-plan limit reached for this project/month.';
+ if(/websocket|could not establish signal|ConnectionError|Failed to fetch|NetworkError|ERR_|timeout|ENOTFOUND/i.test(s))return 'Cannot reach the LiveKit server → check the URL spelling (must be wss://…), your internet, VPN/firewall or ad-blocker.';
+ return 'Unrecognised error: '+raw;
+}
+
+/* ---------- A · microphone ---------- */
+let ctx=null;
+async function levelMeter(stream,ms){
+ ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
+ const an=ctx.createAnalyser();an.fftSize=512;const src=ctx.createMediaStreamSource(stream);src.connect(an);
+ const buf=new Uint8Array(an.fftSize);let peak=0;const t0=Date.now();
+ while(Date.now()-t0<ms){an.getByteTimeDomainData(buf);let m=0;for(const v of buf)m=Math.max(m,Math.abs(v-128)/128);peak=Math.max(peak,m);$('#lv').style.width=Math.min(100,m*250)+'%';await new Promise(r=>setTimeout(r,60))}
+ src.disconnect();$('#lv').style.width='0';return peak;
+}
+$('#bm').onclick=async()=>{
+ hd('Microphone test');
+ info('Page: '+location.protocol+'//'+(location.host||'(local file)')+' · secure context: '+window.isSecureContext);
+ if(!window.isSecureContext)bad('Not a secure context – the mic will be blocked. Use https:// or localhost.');
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return bad('This browser/page has no microphone API. '+explain('secure context'));
+ try{
+  info('Requesting microphone… (allow the browser prompt)');
+  const st=await navigator.mediaDevices.getUserMedia({audio:true});
+  const tr=st.getAudioTracks()[0];ok('Microphone allowed: "'+(tr&&tr.label||'default')+'"');
+  const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');info('Inputs found: '+devs.length);
+  info('Speak for 4 seconds…');const p=await levelMeter(st,4000);st.getTracks().forEach(t=>t.stop());
+  p>0.05?ok('Mic is picking up sound (peak '+Math.round(p*100)+'%).'):bad('Mic is allowed but heard silence → it is muted, or the wrong input device is selected in system/browser settings.');
+ }catch(e){bad(explain(e))}
+};
+
+/* ---------- token (same method as the edge function) ---------- */
+const b64u=s=>btoa(typeof s==='string'?s:String.fromCharCode(...s)).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
+async function mkToken(key,secret,room,id){
+ const now=Math.floor(Date.now()/1000),h=b64u(JSON.stringify({alg:'HS256',typ:'JWT'})),p=b64u(JSON.stringify({iss:key,sub:id,name:id,nbf:now,exp:now+3600,video:{room,roomJoin:true,canPublish:true,canSubscribe:true}}));
+ const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ return h+'.'+p+'.'+b64u(new Uint8Array(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode(h+'.'+p))));
+}
+const cfg=()=>({url:$('#url').value.trim(),key:$('#key').value.trim(),sec:$('#sec').value.trim(),room:$('#room').value.trim()||'kadi-test',nm:$('#nm').value.trim()||'player'});
+
+/* ---------- B · keys / config ---------- */
+async function checkCfg(){
+ const c=cfg();
+ if(!c.url||!c.key||!c.sec){bad('Fill in URL, API key and API secret first.');return null}
+ if(!/^wss:\/\//i.test(c.url))bad('LIVEKIT_URL must start with wss:// (you have: '+c.url.slice(0,12)+'…). In Supabase secrets use the same wss:// value.');
+ else ok('URL format looks right.');
+ if(/\s/.test(c.url+c.key+c.sec))bad('There is a space/newline inside a key – remove it.');
+ if(!/^API/.test(c.key))info('API keys normally start with "API". Check you copied the KEY, not the secret.');
+ let tok;try{tok=await mkToken(c.key,c.sec,c.room,c.nm);ok('Token generated in the browser.')}catch(e){bad('Could not build token: '+e.message);return null}
+ const http=c.url.replace(/^wss:/i,'https:').replace(/^ws:/i,'http:').replace(/\/$/,'');
+ try{
+  const r=await fetch(http+'/rtc/validate?access_token='+encodeURIComponent(tok)),t=(await r.text()).slice(0,200);
+  if(r.ok)ok('LiveKit server accepted the keys (validate → HTTP '+r.status+').');
+  else{bad('LiveKit answered HTTP '+r.status+': "'+t+'"');bad(explain(r.status+' '+t))}
+  if(!r.ok)return null;
+ }catch(e){bad('Could not reach '+http+' → '+explain(e));return null}
+ return {c,tok};
+}
+$('#bc').onclick=async()=>{hd('LiveKit keys test');const r=await checkCfg();if(r)ok('Configuration is GOOD. Put the same 3 values in Supabase secrets:\nLIVEKIT_URL='+r.c.url+'\nLIVEKIT_API_KEY='+r.c.key+'\nLIVEKIT_API_SECRET=(your secret)')};
+
+/* ---------- C · join + two-way audio ---------- */
+let room=null;
+$('#bj').onclick=async()=>{
+ hd('Join test');if(room)return info('Already joined – press Leave first.');
+ if(!window.LivekitClient)return bad('livekit-client library failed to load (internet/ad-blocker blocking cdn.jsdelivr.net).');
+ const r=await checkCfg();if(!r)return;
+ const L=LivekitClient;room=new L.Room({adaptiveStream:false});
+ room.on(L.RoomEvent.ConnectionStateChanged,s=>info('Connection state: '+s))
+  .on(L.RoomEvent.ParticipantConnected,p=>ok('Joined room: '+p.identity))
+  .on(L.RoomEvent.ParticipantDisconnected,p=>info('Left: '+p.identity))
+  .on(L.RoomEvent.TrackSubscribed,(t,pub,p)=>{if(t.kind!=='audio')return;const el=t.attach();el.style.display='none';document.body.append(el);el.play&&el.play().catch(()=>{});ok('Receiving audio from '+p.identity)})
+  .on(L.RoomEvent.TrackUnsubscribed,t=>t.detach().forEach(e=>e.remove()))
+  .on(L.RoomEvent.ActiveSpeakersChanged,sp=>{const n=sp.map(x=>x.identity+(x.isLocal?' (you)':''));if(n.length)info('🗣 Speaking: '+n.join(', '))})
+  .on(L.RoomEvent.MediaDevicesError,e=>bad(explain(e)))
+  .on(L.RoomEvent.AudioPlaybackStatusChanged,()=>{if(!room.canPlaybackAudio){info('Browser blocked playback – click anywhere on the page.');document.addEventListener('click',()=>room&&room.startAudio(),{once:true})}})
+  .on(L.RoomEvent.Disconnected,why=>{info('Disconnected ('+why+')');room=null});
+ try{
+  info('Connecting…');await room.connect(r.c.url,r.tok);
+  ok('CONNECTED to LiveKit as "'+r.c.nm+'" in room "'+r.c.room+'". Others already here: '+room.remoteParticipants.size);
+  try{await room.localParticipant.setMicrophoneEnabled(true);ok('Microphone is live and being sent. Speak – the other device should hear you.')}catch(e){bad(explain(e)+'  (you can still listen)')}
+ }catch(e){bad(explain(e));try{room.disconnect()}catch(x){}room=null}
+};
+$('#bl').onclick=()=>{if(room){room.disconnect();room=null;info('Left room')}};
+</script></body></html>
